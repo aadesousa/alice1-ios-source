@@ -19,12 +19,13 @@ arm64 app.
 - **The app you build is made from the game's code. Do not share it.**
 - **A game controller is required.** There are no touch controls. Touch only works the app's start screen.
 
-## Status: built, not yet confirmed on a phone
+## Status: runs on an iPhone, lightly tested there
 
-Told plainly: **this port has not been confirmed to run on an iPhone, or on any arm64 machine.** The iPhone
-app has been built (an unsigned IPA, compiled with Xcode 26 for iOS 26.0 and later) and its contents checked.
-Everything listed as tested below was tested with the same translated code on a Linux x86-64 machine, with
-Mesa's OpenGL ES 3.2 and a scripted controller, by looking at screenshots.
+The port's author has confirmed that the app runs on an iPhone (A19 Pro, iOS 27, with a game controller).
+That is the whole of the phone report so far: no list of what was played on the phone exists. The iPhone app
+is built as an unsigned IPA with Xcode 26 for iOS 26.0 and later. Everything listed as tested below was tested
+with the same translated code on a Linux x86-64 machine, with Mesa's OpenGL ES 3.2 and a scripted controller,
+by looking at screenshots.
 
 Tested on Linux:
 
@@ -41,7 +42,7 @@ Tested on Linux:
 
 Not tested:
 
-- Anything on a phone or on arm64.
+- On the phone: nothing beyond the report above that it works. No checklist was run there.
 - Sound by ear (it was only measured), 3D sound left and right, the films' picture and sound staying together.
 - Playing a level to its end and going on to the next one in normal play; the later levels; fights; dying and
   loading by hand; the ending film.
