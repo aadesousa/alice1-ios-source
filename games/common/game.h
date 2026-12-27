@@ -18,6 +18,8 @@ struct Info {
     // PadProxyMac: the selected slot's index; slots of 0x420 bytes follow
     // with each slot's Pad* at +8 and its type (2 for pads) at +12.
     uint32_t pad_proxy_selected;
+    // Pad: the pointer to its two motor speeds (floats), for iOS vibration (0: unknown).
+    uint32_t pad_motors = 0;
     // Run once the image is loaded, before its static initializers (may be null).
     void (*start)() = nullptr;
     // The file the port runs, relative to the game's location (app_env,
@@ -28,6 +30,10 @@ struct Info {
     // The launcher's settings the port supports, separated by spaces
     // (Launcher.swift, LauncherGame.supports); null: all of them.
     const char* launcher_settings = nullptr;
+    // A game that keeps its saves itself, as files: the folder that holds its
+    // SAVES, relative to the home folder (null: saves go through Orbit). On iOS
+    // SAVES becomes a link to Documents/Saves (visible_saves.h).
+    const char* own_saves = nullptr;
 };
 
 // The game this executable is built for (games/<id>/game.cpp).

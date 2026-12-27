@@ -1039,6 +1039,10 @@ public:
 
     void insn(const Insn& i) {
         want_ = (i.def | i.may_def) & i.live_out;
+        if (beyond_cpu(i.in.mnemonic)) {
+            line(fmt("fatal(\"%s at %08x: beyond the reported CPU\");", ZydisMnemonicGetString(i.in.mnemonic), i.addr));
+            return;
+        }
         if (is_x87(i.in.mnemonic)) return x87(i);
         if (is_sse(i.in.mnemonic) && sse(i, (i.def | i.may_def) & i.live_out)) return;
         switch (i.in.mnemonic) {
@@ -1583,6 +1587,7 @@ public:
         case ZYDIS_MNEMONIC_EMMS:
             line("x87::emms(c.fpu);");
             return;
+        case ZYDIS_MNEMONIC_INT:
         case ZYDIS_MNEMONIC_INT3:
             line(fmt("fatal(\"int3 (breakpoint) at %08x\");", i.addr));
             return;

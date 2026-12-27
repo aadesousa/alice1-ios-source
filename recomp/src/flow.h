@@ -85,6 +85,9 @@ bool supported_mnemonic(ZydisMnemonic m);
 bool is_jcc(ZydisMnemonic m);
 bool is_loop(ZydisMnemonic m);  // loop, loope, loopne, jecxz: branches on ecx
 bool is_x87(ZydisMnemonic m);
+// SSSE3/SSE4 instructions of MSVC's C runtime (memcpy, strchr, floor), behind checks of a CPU we do not
+// report: the branch is translated as a stop with the instruction's name.
+bool beyond_cpu(ZydisMnemonic m);
 bool is_sse(ZydisMnemonic m);  // SSE-family mnemonics (MOVSD/CMPSD also have string forms)
 
 }  // namespace recomp

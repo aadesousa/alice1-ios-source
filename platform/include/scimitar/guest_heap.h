@@ -17,9 +17,16 @@ namespace scimitar::heap {
 // 0x08000000, above the game's image (AC2's ends at 0x058ec000, Brotherhood's
 // at 0x06aee000) and below the imported data (0x7f000000), all within the low
 // 2 GB; with the window layout the same base, and the heap fills the window.
-inline uint32_t base() { return GuestMemory::compact() ? 0x08000000u : 0x80000000u; }
+// A game whose modules sit higher (Alice's DLLs at 0x10000000 and 0x30000000) moves the compact heap with
+// SCIMITAR_COMPACT_HEAP_BASE and SCIMITAR_COMPACT_HEAP_SIZE (compile definitions).
+#ifndef SCIMITAR_COMPACT_HEAP_BASE
+#define SCIMITAR_COMPACT_HEAP_BASE 0x08000000u
+#define SCIMITAR_COMPACT_HEAP_SIZE 0x60000000u
+#endif
+inline uint32_t base() { return GuestMemory::compact() ? SCIMITAR_COMPACT_HEAP_BASE : 0x80000000u; }
 inline uint32_t size() {
-    return guest_layout() == GuestLayout::Window ? (uint32_t)(GuestMemory::size() - base()) : 0x60000000u;
+    if (guest_layout() == GuestLayout::Window) return (uint32_t)(GuestMemory::size() - base());
+    return GuestMemory::compact() ? SCIMITAR_COMPACT_HEAP_SIZE : 0x60000000u;
 }
 
 uint32_t alloc(GuestMemory& m, uint32_t size, uint32_t align = 16);  // 0 when exhausted

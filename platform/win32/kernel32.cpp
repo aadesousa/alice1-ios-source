@@ -2,7 +2,9 @@
 // information, code pages, locale and console (the statically linked C
 // runtime's needs). Files are in kernel32_file.cpp, threads, synchronisation,
 // memory and time in kernel32_sync.cpp.
+#ifdef __APPLE__
 #include <sys/sysctl.h>
+#endif
 #include <unistd.h>
 
 #include <cstdio>
@@ -51,12 +53,14 @@ uint32_t module_handle(const std::string& base) {
 bool known_dll(const std::string& base) {
     static const char* kKnown[] = {"kernel32", "user32", "advapi32", "shell32", "ole32", "oleaut32",
                                    "ws2_32", "eax", "d3d9", "d3dx9_36", "dinput8", "dsound",
-                                   "xinput1_3", "winmm", "binkw32", "wininet", "iphlpapi", "ntdll"};
+                                   "xinput1_3", "winmm", "shlwapi", "gdi32", "binkw32", "wininet", "iphlpapi", "ntdll"};
     for (const char* k : kKnown)
         if (base == k) return true;
     return false;
 }
 }  // namespace
+
+ModuleHooks g_module_hooks;
 
 std::vector<DynamicShim>& dynamic_shims() {
     static std::vector<DynamicShim> v;
@@ -79,6 +83,8 @@ W32(kernel32, GetModuleHandleA) {
     if (!name) return ret(c, process().image->image_base(), 1);
     const std::string base = dll_base(gstr(name));
     trace("GetModuleHandleA(%s)", base.c_str());
+    if (g_module_hooks.load)
+        if (const uint32_t own = g_module_hooks.load(c, "?" + base)) return ret(c, own, 1);  // "?": only if loaded
     if (base == "assassinscreed_dx9" || base == "assassinscreed_dx10")
         return ret(c, process().image->image_base(), 1);
     if (!known_dll(base)) {
@@ -91,6 +97,12 @@ W32(kernel32, GetModuleHandleA) {
 W32(kernel32, LoadLibraryA) {
     const std::string base = dll_base(gstr(arg(c, 0)));
     trace("LoadLibraryA(%s)", gstr(arg(c, 0)).c_str());
+    if (g_module_hooks.load) {
+        const uint32_t esp = c.esp;
+        const uint32_t own = g_module_hooks.load(c, base);
+        c.esp = esp;
+        if (own) return ret(c, own, 1);
+    }
     if (!known_dll(base)) {
         set_last_error(126);
         return ret(c, 0, 1);
@@ -98,10 +110,19 @@ W32(kernel32, LoadLibraryA) {
     ret(c, module_handle(base), 1);
 }
 
-W32(kernel32, FreeLibrary) { ret(c, 1, 1); }
+W32(kernel32, FreeLibrary) {
+    const uint32_t esp = c.esp;
+    if (g_module_hooks.unload) g_module_hooks.unload(c, arg(c, 0));
+    c.esp = esp;
+    ret(c, 1, 1);
+}
 
 W32(kernel32, GetProcAddress) {
     const uint32_t module = arg(c, 0), name = arg(c, 1);
+    if (uint32_t own = 0; g_module_hooks.find && g_module_hooks.find(module, name < 0x10000 ? "ord" + std::to_string(name) : gstr(name), &own)) {
+        if (!own) set_last_error(127);
+        return ret(c, own, 2);
+    }
     std::string base = module == process().image->image_base() ? "" : module_name(module);
     const std::string fn = name < 0x10000 ? "ord" + std::to_string(name) : gstr(name);
     const std::string full = base + "!" + fn;
@@ -128,7 +149,8 @@ W32(kernel32, GetProcAddress) {
 W32(kernel32, GetModuleFileNameA) {
     const uint32_t module = arg(c, 0), buf = arg(c, 1), size = arg(c, 2);
     std::string path = process().exe_path;
-    if (module && module != process().image->image_base())
+    if (module && g_module_hooks.path && g_module_hooks.path(module, &path)) {
+    } else if (module && module != process().image->image_base())
         path = "C:\\WINDOWS\\system32\\" + module_name(module) + ".dll";
     const uint32_t n = put_str(buf, size, path);
     ret(c, n, 3);
@@ -153,7 +175,7 @@ W32(kernel32, GetCurrentProcessId) { ret(c, 0x1000, 0); }
 
 W32(kernel32, ExitProcess) {
     trace("ExitProcess(%u)", arg(c, 0));
-    std::fflush(nullptr);
+    std::fflush(stdout);  // not every stream: one that another thread is blocked reading would hold this up
     std::fprintf(stderr, "%s: ExitProcess(%u)\n", process().game_id.c_str(), arg(c, 0));
     _exit((int)arg(c, 0));
 }
@@ -221,14 +243,8 @@ W32(kernel32, OutputDebugStringA) {
 W32(kernel32, RaiseException) {
     const uint32_t code = arg(c, 0), nargs = arg(c, 2), args = arg(c, 3);
     if (code == 0x406d1388) return ret(c, 0, 4);  // MSVC's "set thread name" for debuggers
-    // 0xe06d7363: a C++ throw (args: magic, object, ThrowInfo).
-    if (code == 0xe06d7363 && nargs >= 3) {
-        const uint32_t info = rd(args + 8);
-        const uint32_t types = info ? rd(info + 12) : 0;
-        const uint32_t type = types && rd(types) ? rd(types + 4) : 0;
-        const uint32_t td = type ? rd(type + 4) : 0;
-        fatal("C++ exception thrown (%s)", td ? gstr(td + 8).c_str() : "?");
-    }
+    // 0xe06d7363: a C++ throw (args: magic, object, ThrowInfo); see cxx_eh.cpp.
+    if (code == 0xe06d7363 && nargs >= 3) cxx_throw(c, rd(args + 4), rd(args + 8));
     fatal("RaiseException(%08x)", code);
 }
 

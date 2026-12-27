@@ -3,6 +3,7 @@
 // and PE32 (the Windows releases, recomp/src/pe.cpp).
 #include <cstdint>
 #include <map>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -109,6 +110,14 @@ public:
     // inside a function or already starts one.
     bool split_function(uint32_t addr);
 
+    // PE, MSVC C++ exceptions: the functions that contain try blocks (found by discover_functions from the
+    // exception tables). Their translation is wrapped so that a catch can resume in them (runtime eh_frame).
+    const std::set<uint32_t>& try_functions() const { return try_functions_; }
+    void set_try_functions(std::set<uint32_t> f) { try_functions_ = std::move(f); }
+    // PE: addresses where a longjmp lands (just after a call of setjmp), given on the command line before
+    // discover_functions: each becomes a function start, and the function that calls setjmp a try function.
+    std::set<uint32_t> resume_points;
+
     // If `addr` lies inside a C++ vtable symbol (__ZTV...), the functions its
     // slots point to; empty otherwise.
     std::vector<uint32_t> vtable_functions(uint32_t addr) const;
@@ -122,6 +131,7 @@ private:
     std::map<std::string, uint32_t> defined_;
     std::map<uint32_t, std::string> data_symbols_;  // non-__text symbols by address
     std::map<uint32_t, Import> stubs_, slots_;
+    std::set<uint32_t> try_functions_;
 
     bool pe_ = false;
     uint32_t entry_ = 0, image_base_ = 0;

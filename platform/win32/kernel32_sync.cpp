@@ -1,6 +1,8 @@
 // KERNEL32, part 2: threads, synchronisation objects, critical sections,
 // interlocked operations, thread-local storage, heaps, virtual memory, time.
+#ifdef __APPLE__
 #include <mach/mach_time.h>
+#endif
 #include <pthread.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -54,6 +56,7 @@ struct Thread : Waitable {
     std::mutex lock;
     std::condition_variable cv;
     int suspend = 0;
+    bool started = false;  // guarded by lock, as suspend is
     bool try_acquire() override { return done.load(); }
     bool signalled() const override { return done.load(); }
 };
@@ -79,6 +82,8 @@ struct ThreadExit {
 
 }  // namespace
 
+size_t g_host_stack = 256u << 20;
+
 void signal_event(uint32_t handle) {
     if (auto e = handle_as<Event>(handle)) {
         e->state = true;
@@ -102,12 +107,9 @@ W32(kernel32, CreateThread) {
     const uint32_t size = std::max<uint32_t>(stack_size, 1u << 20) + (1u << 20);
     const uint32_t stack = galloc(size, 16);
     const uint16_t cw = c.fpu.cw;
-    std::mutex started_lock;
-    std::condition_variable started_cv;
-    bool started = false;
     // Translated code needs deep host stacks: each thread gets 256 MB of
     // address space for its stack (pages are only touched as needed).
-    auto body = [=, &started_lock, &started_cv, &started] {
+    auto body = [=] {
         Context* tc = new Context;
         tc->esp = stack + size - 64;
         tc->fpu.cw = cw;
@@ -119,12 +121,11 @@ W32(kernel32, CreateThread) {
             g_threads[t->tid] = t;
         }
         {
-            std::lock_guard<std::mutex> l(started_lock);
-            started = true;
-        }
-        started_cv.notify_all();
-        {
+            // The creator waits for this on the thread object, which both share: it may return, and its stack be reused,
+            // before notify_all() here is done.
             std::unique_lock<std::mutex> l(t->lock);
+            t->started = true;
+            t->cv.notify_all();
             t->cv.wait(l, [&] { return t->suspend <= 0; });
         }
         trace("thread %x starts at %08x(%08x)", t->tid, start, param);
@@ -142,20 +143,21 @@ W32(kernel32, CreateThread) {
     using Body = decltype(body);
     pthread_attr_t attr;
     pthread_attr_init(&attr);
-    pthread_attr_setstacksize(&attr, 256u << 20);
+    pthread_attr_setstacksize(&attr, g_host_stack);
     pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     pthread_t thread;
     auto* heap_body = new Body(body);
-    pthread_create(&thread, &attr, [](void* p) -> void* {
+    const int failed = pthread_create(&thread, &attr, [](void* p) -> void* {
         auto* b = static_cast<Body*>(p);
         (*b)();
         delete b;
         return nullptr;
     }, heap_body);
+    if (failed) fatal("no thread for %08x (error %d)", start, failed);
     pthread_attr_destroy(&attr);
     {
-        std::unique_lock<std::mutex> l(started_lock);
-        started_cv.wait(l, [&] { return started; });
+        std::unique_lock<std::mutex> l(t->lock);
+        t->cv.wait(l, [&] { return t->started; });
     }
     if (tid_out) wr(tid_out, t->tid);
     ret(c, handle, 6);
@@ -227,7 +229,9 @@ W32(kernel32, SwitchToThread) {
     ret(c, 1, 0);
 }
 
+void (*g_before_sleep)(Context&) = nullptr;  // a game's own addition; hm2/main.cpp
 W32(kernel32, Sleep) {
+    if (g_before_sleep) g_before_sleep(c);
     const uint32_t ms = arg(c, 0);
     if (ms) std::this_thread::sleep_for(std::chrono::milliseconds(ms));
     else std::this_thread::yield();
@@ -567,12 +571,18 @@ uint64_t now_100ns() {  // FILETIME: 100 ns since 1601
 }
 
 uint64_t monotonic_ns() {
+#ifdef __APPLE__
     static mach_timebase_info_data_t tb = [] {
         mach_timebase_info_data_t t;
         mach_timebase_info(&t);
         return t;
     }();
     return mach_absolute_time() * tb.numer / tb.denom;
+#else
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+#endif
 }
 
 void put_systemtime(uint32_t st, uint64_t ft) {

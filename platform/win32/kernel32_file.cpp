@@ -7,6 +7,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <fstream>
@@ -14,6 +15,12 @@
 #include <sstream>
 
 #include "win32.h"
+
+#ifndef __APPLE__
+#define st_birthtimespec st_ctim
+#define st_atimespec st_atim
+#define st_mtimespec st_mtim
+#endif
 
 namespace scimitar::win32 {
 

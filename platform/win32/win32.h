@@ -109,6 +109,10 @@ bool wait_until(uint32_t ms, const std::function<bool()>& pred);
 uint32_t create_teb(uint32_t stack_base, uint32_t stack_limit);
 // Sets up the calling host thread as a guest thread: TEB, static TLS, context.
 void attach_thread(Context& c, uint32_t stack_base, uint32_t stack_limit);
+// The host stack each guest thread gets (address space; pages are used as touched). Set before the game starts.
+extern size_t g_host_stack;
+// Prints where every guest thread is (for one that hangs; approximate for threads that run).
+void print_threads();
 uint32_t current_thread_id();
 
 // The executable as loaded: its image, base and path.
@@ -146,6 +150,19 @@ std::vector<DynamicShim>& dynamic_shims();
 struct DynamicRegistrar {
     DynamicRegistrar(const DynamicShim* shims, size_t n);
 };
+
+// A port's own modules: DLLs it recompiled with the executable, and libraries it provides by name. Each hook
+// says whether the module is its own; the shared layer handles the rest.
+struct ModuleHooks {
+    uint32_t (*load)(Context& c, const std::string& base) = nullptr;  // LoadLibrary: the handle, 0 if not its own
+    bool (*unload)(Context& c, uint32_t handle) = nullptr;            // FreeLibrary: true if its own
+    bool (*find)(uint32_t handle, const std::string& fn, uint32_t* addr) = nullptr;  // GetProcAddress
+    bool (*path)(uint32_t handle, std::string* windows_path) = nullptr;              // GetModuleFileName
+};
+extern ModuleHooks g_module_hooks;
+
+// A C++ throw by translated code (cxx_eh.cpp): runs the catch and leaves by throwing GuestCatch on the host.
+[[noreturn]] void cxx_throw(Context& c, uint32_t object, uint32_t throw_info);
 
 // Debugging: SCIMITAR_TRACE_WIN32 logs every shim call that uses trace().
 bool tracing();

@@ -8,6 +8,33 @@
 
 namespace scimitar::ops {
 
+// SCIMITAR_TSO (for arm64): x86 threads see each other's stores in the order they were made, and code without
+// locks relies on it; arm64 promises that only for acquire loads and release stores. Aligned accesses become
+// those, others get a barrier. sse.h moves 16 bytes as two halves of 8; only the x87's 80-bit accesses stay plain.
+#if defined(SCIMITAR_TSO)
+template <typename T> inline T ordered_rd(const uint8_t* M, uint32_t a) {
+    if (__builtin_expect(a % sizeof(T) == 0, 1))
+        return __atomic_load_n(reinterpret_cast<const T*>(M + a), __ATOMIC_ACQUIRE);
+    T v;
+    std::memcpy(&v, M + a, sizeof v);
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    return v;
+}
+template <typename T> inline void ordered_wr(uint8_t* M, uint32_t a, T v) {
+    if (__builtin_expect(a % sizeof(T) == 0, 1))
+        return __atomic_store_n(reinterpret_cast<T*>(M + a), v, __ATOMIC_RELEASE);
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+    std::memcpy(M + a, &v, sizeof v);
+}
+inline uint8_t rd8(const uint8_t* M, uint32_t a) { return ordered_rd<uint8_t>(M, a); }
+inline uint16_t rd16(const uint8_t* M, uint32_t a) { return ordered_rd<uint16_t>(M, a); }
+inline uint32_t rd32(const uint8_t* M, uint32_t a) { return ordered_rd<uint32_t>(M, a); }
+inline uint64_t rd64(const uint8_t* M, uint32_t a) { return ordered_rd<uint64_t>(M, a); }
+inline void wr8(uint8_t* M, uint32_t a, uint8_t v) { ordered_wr(M, a, v); }
+inline void wr16(uint8_t* M, uint32_t a, uint16_t v) { ordered_wr(M, a, v); }
+inline void wr32(uint8_t* M, uint32_t a, uint32_t v) { ordered_wr(M, a, v); }
+inline void wr64(uint8_t* M, uint32_t a, uint64_t v) { ordered_wr(M, a, v); }
+#else
 inline uint8_t rd8(const uint8_t* M, uint32_t a) { return M[a]; }
 inline uint16_t rd16(const uint8_t* M, uint32_t a) {
     uint16_t v;
@@ -24,16 +51,19 @@ inline uint64_t rd64(const uint8_t* M, uint32_t a) {
     std::memcpy(&v, M + a, 8);
     return v;
 }
+#endif
 inline F80 rd80(const uint8_t* M, uint32_t a) {
     F80 v;
     std::memcpy(&v.mant, M + a, 8);
     std::memcpy(&v.se, M + a + 8, 2);
     return v;
 }
+#if !defined(SCIMITAR_TSO)
 inline void wr8(uint8_t* M, uint32_t a, uint8_t v) { M[a] = v; }
 inline void wr16(uint8_t* M, uint32_t a, uint16_t v) { std::memcpy(M + a, &v, 2); }
 inline void wr32(uint8_t* M, uint32_t a, uint32_t v) { std::memcpy(M + a, &v, 4); }
 inline void wr64(uint8_t* M, uint32_t a, uint64_t v) { std::memcpy(M + a, &v, 8); }
+#endif
 inline void wr80(uint8_t* M, uint32_t a, F80 v) {
     std::memcpy(M + a, &v.mant, 8);
     std::memcpy(M + a + 8, &v.se, 2);

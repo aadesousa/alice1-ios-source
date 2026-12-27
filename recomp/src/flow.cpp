@@ -99,7 +99,13 @@ bool is_sse(ZydisMnemonic m) {
     }
 }
 
+bool beyond_cpu(ZydisMnemonic m) {
+    return m == ZYDIS_MNEMONIC_PALIGNR || m == ZYDIS_MNEMONIC_ROUNDPD || m == ZYDIS_MNEMONIC_ROUNDSD ||
+           m == ZYDIS_MNEMONIC_PCMPISTRI;
+}
+
 bool supported_mnemonic(ZydisMnemonic m) {
+    if (beyond_cpu(m)) return true;
     if (is_jcc(m) || is_loop(m) || is_x87(m) || is_sse(m)) return true;
     if (m >= ZYDIS_MNEMONIC_CMOVB && m <= ZYDIS_MNEMONIC_CMOVZ) return true;
     if (m == ZYDIS_MNEMONIC_MUL || m == ZYDIS_MNEMONIC_IMUL) return true;
@@ -125,7 +131,7 @@ bool supported_mnemonic(ZydisMnemonic m) {
     case ZYDIS_MNEMONIC_CDQ: case ZYDIS_MNEMONIC_CWD: case ZYDIS_MNEMONIC_XCHG:
     case ZYDIS_MNEMONIC_XADD: case ZYDIS_MNEMONIC_BSWAP: case ZYDIS_MNEMONIC_BSF:
     case ZYDIS_MNEMONIC_BSR: case ZYDIS_MNEMONIC_RDTSC: case ZYDIS_MNEMONIC_CPUID:
-    case ZYDIS_MNEMONIC_INT3: case ZYDIS_MNEMONIC_HLT: case ZYDIS_MNEMONIC_UD2:
+    case ZYDIS_MNEMONIC_INT: case ZYDIS_MNEMONIC_INT3: case ZYDIS_MNEMONIC_HLT: case ZYDIS_MNEMONIC_UD2:
     case ZYDIS_MNEMONIC_EMMS: case ZYDIS_MNEMONIC_CLD: case ZYDIS_MNEMONIC_STD:
     case ZYDIS_MNEMONIC_MOVSB: case ZYDIS_MNEMONIC_MOVSW: case ZYDIS_MNEMONIC_STOSB:
     case ZYDIS_MNEMONIC_STOSW: case ZYDIS_MNEMONIC_STOSD: case ZYDIS_MNEMONIC_LODSB:
@@ -649,6 +655,7 @@ DecodedFunction decode_function(const uint8_t* code, uint32_t start, uint32_t en
                     i.xfer = Xfer::Ret;
                     i.falls_through = false;
                 } else if (m == ZYDIS_MNEMONIC_HLT || m == ZYDIS_MNEMONIC_UD2 ||
+                           (pe && m == ZYDIS_MNEMONIC_INT) || beyond_cpu(m) ||
                            (pe && m == ZYDIS_MNEMONIC_INT3)) {
                     // Traps: execution never continues here. MSVC pads with int3.
                     i.falls_through = false;
@@ -924,6 +931,69 @@ size_t discover_pe_functions(Image& image) {
         for (const auto& [a, n] : starts) all.push_back(a);
         explore(all);
     }
+    // MSVC C++ exceptions. A function with destructors to run or try blocks registers a handler stub,
+    // `mov eax, offset FuncInfo; jmp __CxxFrameHandler`, whose FuncInfo (magic 0x1993052x) lists the unwind
+    // funclets and, per try block, the catch funclets. A catch funclet returns the address in its function where
+    // execution goes on (`mov eax, offset L; ret`). Nothing calls any of these directly: they are starts by
+    // decree, and so are the resume points (the runtime continues there after a catch, as in a function).
+    std::map<uint32_t, uint32_t> eh_stubs;  // stub -> number of try blocks
+    {
+        auto word = [&](uint32_t a, uint32_t* v) {
+            const uint8_t* p = image.at(a, 4);
+            if (!p) return false;
+            std::memcpy(v, p, 4);
+            return true;
+        };
+        std::vector<uint32_t> catches, fresh;
+        auto decree = [&](uint32_t a) {
+            if (!image.code_section(a)) return;
+            if (add(a, sub(a), true)) fresh.push_back(a);
+        };
+        for (const Section& sec : image.sections()) {
+            if (!(sec.flags & 0x20000000u)) continue;
+            for (uint32_t a = sec.addr; a + 10 <= sec.addr + sec.size; a++) {
+                const uint8_t* p = image.at(a, 10);
+                if (!p || p[0] != 0xb8 || p[5] != 0xe9) continue;
+                uint32_t info, v[5];
+                std::memcpy(&info, p + 1, 4);
+                if (image.code_section(info) || !word(info, &v[0]) || (v[0] & 0xfffffff0u) != 0x19930520u) continue;
+                for (int k = 1; k < 5; k++)
+                    if (!word(info + 4 * (uint32_t)k, &v[k])) v[k] = 0;
+                const uint32_t states = v[1], unwind = v[2], tries = v[3], try_map = v[4];
+                if (states > 4096 || tries > 1024) continue;
+                // The stub may begin earlier (a stack cookie check comes first); it is found again by its end.
+                eh_stubs[a] = tries;
+                for (uint32_t k = 0; k < states; k++) {
+                    uint32_t action;
+                    if (word(unwind + 8 * k + 4, &action) && action) decree(action);
+                }
+                for (uint32_t k = 0; k < tries; k++) {
+                    uint32_t n, handlers, h;
+                    if (!word(try_map + 20 * k + 12, &n) || !word(try_map + 20 * k + 16, &handlers) || n > 256) continue;
+                    for (uint32_t j = 0; j < n; j++)
+                        if (word(handlers + 16 * j + 12, &h) && image.code_section(h)) decree(h), catches.push_back(h);
+                }
+            }
+        }
+        for (uint32_t a : image.resume_points) decree(a);
+        explore(fresh);
+        fresh.clear();
+        image.set_function_starts(starts);
+        for (uint32_t h : catches) {
+            const Function* f = image.function_at(h);
+            if (!f) continue;
+            const DecodedFunction fn = decode_image_function(image, *f);
+            for (const auto& [ia, i] : fn.insns) {
+                if (i.in.mnemonic != ZYDIS_MNEMONIC_MOV || i.ops[0].type != ZYDIS_OPERAND_TYPE_REGISTER ||
+                    i.ops[0].reg.value != ZYDIS_REGISTER_EAX || i.ops[1].type != ZYDIS_OPERAND_TYPE_IMMEDIATE)
+                    continue;
+                const auto next = fn.insns.find(ia + i.in.length);
+                if (next != fn.insns.end() && next->second.in.mnemonic == ZYDIS_MNEMONIC_RET)
+                    decree(static_cast<uint32_t>(i.ops[1].imm.value.u));
+            }
+        }
+        explore(fresh);
+    }
     // Weak starts that are not code: those inside another function's
     // instruction, targets of a conditional jump elsewhere (MSVC never
     // branches conditionally to another function), or whose own code does not
@@ -962,7 +1032,7 @@ size_t discover_pe_functions(Image& image) {
                     case ZYDIS_MNEMONIC_INSD: case ZYDIS_MNEMONIC_INSW: case ZYDIS_MNEMONIC_OUTSB:
                     case ZYDIS_MNEMONIC_OUTSD: case ZYDIS_MNEMONIC_OUTSW: case ZYDIS_MNEMONIC_LES:
                     case ZYDIS_MNEMONIC_LDS: case ZYDIS_MNEMONIC_LSS: case ZYDIS_MNEMONIC_LFS:
-                    case ZYDIS_MNEMONIC_LGS: case ZYDIS_MNEMONIC_ENTER: case ZYDIS_MNEMONIC_INT:
+                    case ZYDIS_MNEMONIC_LGS: case ZYDIS_MNEMONIC_ENTER:
                     case ZYDIS_MNEMONIC_INT1: case ZYDIS_MNEMONIC_INTO: case ZYDIS_MNEMONIC_BOUND:
                     case ZYDIS_MNEMONIC_AAA: case ZYDIS_MNEMONIC_AAS: case ZYDIS_MNEMONIC_AAM:
                     case ZYDIS_MNEMONIC_AAD: case ZYDIS_MNEMONIC_DAA: case ZYDIS_MNEMONIC_DAS:
@@ -970,6 +1040,10 @@ size_t discover_pe_functions(Image& image) {
                     case ZYDIS_MNEMONIC_CLI: case ZYDIS_MNEMONIC_STI: case ZYDIS_MNEMONIC_SALC:
                     case ZYDIS_MNEMONIC_HLT:
                         bad.insert(f.addr);
+                        break;
+                    case ZYDIS_MNEMONIC_INT:
+                        // int 0x29 is Windows 8's fast fail (the CRT's __report_gsfailure).
+                        if (i.ops[0].imm.value.u != 0x29) bad.insert(f.addr);
                         break;
                     default:
                         if (i.in.operand_count_visible > 0 && i.ops[0].type == ZYDIS_OPERAND_TYPE_POINTER)
@@ -983,10 +1057,11 @@ size_t discover_pe_functions(Image& image) {
                     }
             if (weak.count(f.addr))
                 for (const std::string& e : fn.errors)
-                    if (e.rfind("unsupported instruction", 0) != 0) {
+                    // A jump table filled in at run time (hand-written assembly) is no sign of data either.
+                    if (e.rfind("unsupported instruction", 0) != 0 && e.rfind("empty jump table", 0) != 0) {
                         bad.insert(f.addr);
                         if (const char* dbg = std::getenv("SCIMITAR_DISCOVERY_DEBUG"))
-                            if (std::strtoul(dbg, nullptr, 16) == f.addr)
+                            if (std::strtoul(dbg, nullptr, 16) == f.addr || !std::strcmp(dbg, "all"))
                                 std::fprintf(stderr, "discovery: %08x: %s\n", f.addr, e.c_str());
                     }
         }
@@ -1015,6 +1090,22 @@ size_t discover_pe_functions(Image& image) {
         }
     }
     image.set_function_starts(starts);
+    // The functions with try blocks: those that push the address of a handler stub (or of the cookie check
+    // before it) whose FuncInfo has any.
+    if (!eh_stubs.empty() || !image.resume_points.empty()) {
+        std::set<uint32_t> with_try;
+        for (const Function& f : image.functions()) {
+            const DecodedFunction fn = decode_image_function(image, f);
+            for (const auto& [ia, i] : fn.insns) {
+                if (i.in.mnemonic == ZYDIS_MNEMONIC_CALL && image.resume_points.count(ia + i.in.length)) with_try.insert(f.addr);
+                if (i.in.mnemonic != ZYDIS_MNEMONIC_PUSH || i.ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) continue;
+                const uint32_t v = static_cast<uint32_t>(i.ops[0].imm.value.u);
+                const auto it = eh_stubs.lower_bound(v);
+                if (it != eh_stubs.end() && it->first - v <= 48 && it->second > 0) with_try.insert(f.addr);
+            }
+        }
+        image.set_try_functions(std::move(with_try));
+    }
     return starts.size();
 }
 

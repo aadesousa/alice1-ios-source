@@ -19,6 +19,7 @@
 #endif
 
 #include "scimitar/context.h"
+#include "scimitar/guest_ops.h"
 
 namespace scimitar::sse {
 
@@ -39,8 +40,22 @@ inline void set16(X& x, int i, uint16_t v) { std::memcpy(x.b + 2 * i, &v, 2); }
 inline X zero() { return X{}; }
 inline X from32(uint32_t v) { X x{}; set32(x, 0, v); return x; }
 inline X from64(uint64_t v) { X x{}; set64(x, 0, v); return x; }
+#if defined(SCIMITAR_TSO)
+// In x86's order with the accesses around them, as in guest_ops.h; two halves, as x86 promises no more than that.
+inline X ld128(const uint8_t* M, uint32_t a) {
+    X x;
+    set64(x, 0, ops::rd64(M, a));
+    set64(x, 1, ops::rd64(M, a + 8));
+    return x;
+}
+inline void st128(uint8_t* M, uint32_t a, const X& x) {
+    ops::wr64(M, a, u64(x, 0));
+    ops::wr64(M, a + 8, u64(x, 1));
+}
+#else
 inline X ld128(const uint8_t* M, uint32_t a) { X x; std::memcpy(x.b, M + a, 16); return x; }
 inline void st128(uint8_t* M, uint32_t a, const X& x) { std::memcpy(M + a, x.b, 16); }
+#endif
 
 // ---- NaN handling ----
 inline float bits_f(uint32_t u) { float f; std::memcpy(&f, &u, 4); return f; }

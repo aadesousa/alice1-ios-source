@@ -68,10 +68,13 @@ static int fixture_mode(const std::string& bin, uint32_t base, const std::string
     return 0;
 }
 
+static std::vector<uint32_t> resumes;  // --resume: where a longjmp lands
+
 static int image_mode(const std::string& path, std::vector<std::string> roots,
                       const std::vector<std::string>& overrides, bool follow_vtables,
                       bool weak_imports, size_t parts, const std::string& out_path) {
     Image image(path);
+    image.resume_points.insert(resumes.begin(), resumes.end());
     discover_functions(image);  // code without symbols that direct calls reach
     const bool all = roots.size() == 1 && roots[0] == "--all";
     if (all) {  // every function of the image; any that fail become stubs
@@ -118,7 +121,7 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
         insns += fn.insns.size();
         EmitResult r;
         try {
-            r = emit_function(fn, func_symbol(a), &image, demangle(f->name));
+            r = emit_function(fn, func_symbol(a) + (image.try_functions().count(a) ? "_body" : ""), &image, demangle(f->name));
         } catch (const EmitError& e) {
             std::string why = e.what();
             for (char& ch : why)
@@ -131,6 +134,10 @@ static int image_mode(const std::string& path, std::vector<std::string> roots,
             continue;
         }
         bodies[a] = r.code;
+        // A function with try blocks runs under the runtime's frame, where a catch resumes it.
+        if (image.try_functions().count(a))
+            bodies[a] = "void " + func_symbol(a) + "_body(scimitar::Context& c);\n" + r.code + "void " + func_symbol(a) +
+                        "(scimitar::Context& c) { scimitar::eh_frame(c, " + func_symbol(a) + "_body); }\n";
         imports.insert(r.imports.begin(), r.imports.end());
         callees_of[a] = r.callees;
         for (uint32_t t : r.callees) work.push_back(t);
@@ -323,6 +330,7 @@ int main(int argc, char** argv) {
         else if (a == "--image") image = v;
         else if (a == "--root") roots.push_back(v);
         else if (a == "--override") overrides.push_back(v);
+        else if (a == "--resume") resumes.push_back((uint32_t)std::stoul(v, nullptr, 16));
         else if (a == "--parts") parts = std::max<size_t>(1, std::stoul(v));
         else if (a == "--roots-file") {
             std::ifstream rf(v);

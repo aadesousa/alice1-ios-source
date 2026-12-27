@@ -315,7 +315,7 @@ inline bool round_normal(u128 p, int32_t e, bool sign, int prec, int rc, F80* ou
     uint64_t kept = hi >> dh;
     bool up;
     if (dh == 0) {
-        up = round_up(rc, sign, lo, 1ull << 63, kept & 1);
+        up = round_up(rc, sign, lo, uint64_t{1} << 63, kept & 1);
     } else {
         const uint64_t rest = hi & ((1ull << dh) - 1), half = 1ull << (dh - 1);
         switch (rc) {
@@ -382,7 +382,7 @@ inline bool fast_to_f32(const X87& s, F80 v, uint32_t* out) {
     if (e < -126 || e > 127) return false;
     uint64_t kept = v.mant >> 40;
     const uint64_t rest = v.mant & ((1ull << 40) - 1);
-    if (round_up(rounding(s), sign, rest, 1ull << 39, kept & 1)) {
+    if (round_up(rounding(s), sign, rest, uint64_t{1} << 39, kept & 1)) {
         kept++;
         if (kept >> 24) {
             kept >>= 1;

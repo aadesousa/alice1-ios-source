@@ -1,8 +1,12 @@
 // The Windows layer's core: guest memory and strings, handles, waiting,
 // threads' TEBs and static TLS, and loading the process (win32.h).
+#include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <TargetConditionals.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -202,6 +206,11 @@ uint32_t create_teb(uint32_t stack_base, uint32_t stack_limit) {
     return teb;
 }
 
+namespace {
+std::mutex g_contexts_lock;
+std::map<uint32_t, Context*> g_contexts;
+}  // namespace
+
 void attach_thread(Context& c, uint32_t stack_base, uint32_t stack_limit) {
     c.mem = &mem();
     c.fs_base = create_teb(stack_base, stack_limit);
@@ -218,6 +227,16 @@ void attach_thread(Context& c, uint32_t stack_base, uint32_t stack_limit) {
         wr(c.fs_base + 0x2c, array);
     }
     set_thread_context(&c);
+    std::lock_guard<std::mutex> l(g_contexts_lock);
+    g_contexts[current_thread_id()] = &c;
+}
+
+void print_threads() {
+    std::lock_guard<std::mutex> l(g_contexts_lock);
+    for (const auto& [id, c] : g_contexts) {
+        std::fprintf(stderr, "thread %x:\n", id);
+        print_guest_backtrace(*c);
+    }
 }
 
 void set_last_error(uint32_t e) {
@@ -287,6 +306,7 @@ void load_process(GuestMemory& m, const recomp::Image& image, const std::string&
 
 std::string support_dir() {
     static const std::string dir = [] {
+        if (const char* own = std::getenv("SCIMITAR_SUPPORT_DIR")) return std::string(own);
         const char* home = std::getenv("HOME");
         std::string d = std::string(home ? home : "/tmp") + "/Library/Application Support/scimitar-recomp";
         ::mkdir(d.c_str(), 0755);
@@ -297,7 +317,44 @@ std::string support_dir() {
     return dir;
 }
 
-std::string host_path(const std::string& win) {
+namespace {
+// Windows finds files whatever the case of their names; so does macOS, but not Linux and iOS: a path that
+// does not exist as written is looked up part by part.
+std::string any_case(const std::string& path) {
+#if defined(__APPLE__) && !TARGET_OS_IPHONE
+    return path;
+#else
+    if (path.empty() || ::access(path.c_str(), F_OK) == 0) return path;
+    std::string out = path[0] == '/' ? "/" : "";
+    for (size_t at = 0; at < path.size();) {
+        const size_t slash = std::min(path.find('/', at), path.size());
+        const std::string part = path.substr(at, slash - at);
+        at = slash + 1;
+        if (part.empty()) continue;
+        std::string found = part;
+        if (::access((out + part).c_str(), F_OK) != 0) {
+            DIR* d = ::opendir(out.empty() ? "." : out.c_str());
+            for (dirent* e; d && (e = ::readdir(d)) != nullptr;)
+                if (strcasecmp(e->d_name, part.c_str()) == 0) {
+                    found = e->d_name;
+                    break;
+                }
+            if (d) ::closedir(d);
+        }
+        out += found;
+        if (at <= path.size()) out += '/';
+    }
+    return out;
+#endif
+}
+
+std::string plain_host_path(const std::string& win);
+}  // namespace
+
+std::string host_path(const std::string& win) { return any_case(plain_host_path(win)); }
+
+namespace {
+std::string plain_host_path(const std::string& win) {
     std::string s = win;
     for (char& ch : s)
         if (ch == '\\') ch = '/';
@@ -307,6 +364,8 @@ std::string host_path(const std::string& win) {
     if (s.size() >= 2 && s[1] == ':') {
         const char drive = (char)std::toupper((unsigned char)s[0]);
         std::string rest = s.substr(2);
+        // "C:.\\base": relative to the current folder of that drive, which is the game's.
+        if (drive == 'C' && !rest.empty() && rest[0] != '/') return process().host_dir + "/" + rest;
         if (!rest.empty() && rest[0] != '/') rest = "/" + rest;
         const std::string own = "/" + process().game_dir.substr(3);
         if (drive == 'C' && rest.size() >= own.size() && strncasecmp(rest.c_str(), own.c_str(), own.size()) == 0 &&
@@ -318,6 +377,7 @@ std::string host_path(const std::string& win) {
     }
     return s;
 }
+}  // namespace
 
 bool tracing() {
     static const bool on = std::getenv("SCIMITAR_TRACE_WIN32") != nullptr;

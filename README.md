@@ -1,3 +1,165 @@
+# American McGee's Alice on iPhone (unofficial, source only)
+
+> **This is a fork** of [T01iK/scimitar-recomp](https://github.com/T01iK/scimitar-recomp) at commit `4f36655`.
+> The recompiler, its runtime and the Windows layer are that project's work. This fork adds a port of
+> *American McGee's Alice* (the first game, 2000) to iPhone. The first part of this page is about the fork. The
+> upstream project's own README follows it, [further down](#scimitar-recomp).
+
+Source code that builds an iPhone app which runs your own PC copy of *American McGee's Alice* with a game
+controller. The game's programs (`alice.exe`, `fgamex86.dll`, `cgamex86.dll`) are translated ahead of time into
+C++ and compiled, together with replacements for Windows, OpenGL 1.1 and the Miles sound library, into a native
+arm64 app.
+
+- **Unofficial.** Not made, endorsed or supported by Electronic Arts, Rogue Entertainment or American McGee.
+  The game and its name belong to their owners. Not made or supported by the scimitar-recomp project either:
+  please do not report problems with this port to them.
+- **No game files and no game code are in this repository.** You need your own copy of the game. The build
+  translates the programs from your copy on your own machine. The translated code stays in your build folder.
+- **No app is distributed.** There is no IPA to download. You build it yourself.
+- **The app you build is made from the game's code. Do not share it.**
+- **A game controller is required.** There are no touch controls. Touch only works the app's start screen.
+
+## Status: built, not yet confirmed on a phone
+
+Told plainly: **this port has not been confirmed to run on an iPhone, or on any arm64 machine.** The iPhone
+app has been built (an unsigned IPA, compiled with Xcode 26 for iOS 26.0 and later) and its contents checked.
+Everything listed as tested below was tested with the same translated code on a Linux x86-64 machine, with
+Mesa's OpenGL ES 3.2 and a scripted controller, by looking at screenshots.
+
+Tested on Linux:
+
+- Start to the main menu. All four d-pad directions in the main menu and on the Load/Save screen. The Settings
+  pages are drawn.
+- New game, the opening film (picture looked at; the sound's loudness curve and speed were compared with the
+  film's own sound track and match), the first level: opening scene, skipping it, the autosave, walking,
+  turning, jumping, the pause menu.
+- Saving to a slot, walking away and loading it back. Loading the autosave.
+- Ten starts in a row ended cleanly through the game's own Quit.
+- Another level started directly, at 2868x1320: the menu and the level are drawn correctly.
+- A scripted session of 31 minutes in the first level at 2868x1320: no faults, 47 to 60 frames a second on a
+  busy server, memory steady at about 218 MB.
+
+Not tested:
+
+- Anything on a phone or on arm64.
+- Sound by ear (it was only measured), 3D sound left and right, the films' picture and sound staying together.
+- Playing a level to its end and going on to the next one in normal play; the later levels; fights; dying and
+  loading by hand; the ending film.
+- French, German and Spanish (the app does not offer them).
+- Deleting a save, the effect of the Settings pages, the credits to their end.
+
+Known faults and gaps:
+
+- No controller button pictures. The PC game has no art for them and shows letters instead.
+- The first d-pad press right after a menu opens is sometimes not taken.
+- "Skip intro videos" skips the legal notice at the start, not the opening film of a new game (the Menu button
+  skips that).
+- No controller vibration: the game has none.
+- Only one release of the game is supported (see below). The app checks the three programs by their SHA-256
+  and says so if yours are different.
+
+## What you need
+
+| | |
+|---|---|
+| The game | *American McGee's Alice*, **the 2011 PC release that came with *Alice: Madness Returns*** (the `Alice1` folder inside the Madness Returns folder). You need its whole `bin` folder, about 1 GB. Other releases have other programs and will not match |
+| A machine for the translator | The translator was built and run on Linux x86-64 (Arch Linux, with `cmake`, `ninja`, `zydis`). Upstream builds it on a Mac |
+| A Mac | With Xcode and the iOS SDK, `cmake`, `ninja` and `ccache`. Our build used Xcode 26 |
+| An iPhone | iOS 26.0 or later (the build script's deployment target), about 1 GB free for the game |
+| A game controller | **Required** |
+| A way to install the app | The build script makes an unsigned IPA. Install it with a sideloading program such as [SideStore](https://sidestore.io) or [AltStore](https://altstore.io), or sign it yourself |
+
+## Building, in outline
+
+The scripts in `games/alice1/tools/` are the ones used for our builds, unchanged. They were written for a
+build container where the work folder is mounted at `/a1`, with this repository at `/a1/port`, the game at
+`/a1/game` and build output in `/a1/work`. Read them for the exact commands and change the paths to yours.
+
+1. **Build the translator** (no game needed):
+
+   ```bash
+   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+   cmake --build build --target scimitar-recomp
+   ```
+
+2. **Translate the game's three programs** into a folder of your own, outside the repository. These are the
+   commands of `games/alice1/tools/gen.sh`:
+
+   ```bash
+   mkdir gen && cd gen
+   R=/path/to/build/scimitar-recomp; G=/path/to/Alice1/bin
+   $R --image $G/alice.exe --all --parts 24 --weak-imports --override sub_00421fa0 --override sub_004d7208 \
+      --resume 418321 --resume 418814 --out exe.cpp
+   $R --image $G/fgamex86.dll --all --parts 28 --weak-imports --out fg.cpp
+   $R --image $G/cgamex86.dll --all --parts 8 --weak-imports --out cg.cpp
+   ```
+
+   The result is 60 files, about 116 MB of C++. It is the game's code in another form: keep it private.
+
+3. **Optional: the Linux test program** (needs EGL and OpenGL ES 3 from Mesa, and `lld`):
+
+   ```bash
+   cmake -S games/alice1 -B build-alice1 -G Ninja -DALICE1_GEN_DIR=/path/to/gen
+   ninja -C build-alice1 alice1
+   ALICE1_SIZE=1434x660 build-alice1/alice1 /absolute/path/to/Alice1/bin/alice.exe
+   ```
+
+   It is headless. `games/alice1/host_egl.cpp` lists the settings and the commands of its control pipe
+   (buttons, sticks, screenshots). The game writes its settings and saves into `bin/user`, so run it on a copy.
+
+4. **The iPhone app**, on the Mac, from the repository, with the translated code copied over:
+
+   ```bash
+   games/alice1/ios/build.sh /path/to/gen
+   ```
+
+   It writes `out/Alice1-test2.ipa`, unsigned. A full build took about one minute on our Mac.
+
+5. **Install it and copy the game.** Start the app once, then copy the game's whole `bin` folder, keeping its
+   name, into the app's folder: in the Files app under On My iPhone > Alice 1, or in Finder or iTunes under the
+   phone's Files. The start screen names what is missing; "Check again" looks again.
+
+## Controls (the game's own, Xbox layout)
+
+- Left stick: move. Right stick: turn and look. A: jump. Menu button: the game's menu, and skips films and scenes.
+- Menus: d-pad or left stick, A chooses, B goes back.
+- Load/Save screen: the d-pad picks a slot, A loads, X saves, Y deletes (deleting is untested).
+- Quit page: move to "Y", then A.
+
+Saves and settings are in the app's folder under `bin/user/My Games/American McGee's Alice`. The log is
+`alice.log` in the app's folder (`alice.log.old` is the run before).
+
+## What the fork adds
+
+| Addition | Where |
+|---|---|
+| The port: start-up, the game's DLLs loaded at their own addresses, Win32 functions beyond the shared layer, OpenGL 1.1 on OpenGL ES 3, a stand-in for the Miles sound library, two functions the translator cannot translate | `games/alice1/` |
+| The iPhone app around it: start screen, controller, sound output, the check of the game's files, build script, icon | `games/alice1/ios/` |
+| A headless Linux host for tests | `games/alice1/host_egl.cpp` |
+| The scripts used to translate and build | `games/alice1/tools/` |
+| C++ exceptions and `setjmp`/`longjmp` in translated Windows code (catch blocks and resume points as functions of their own) | `recomp/src/flow.cpp`, `runtime/`, `platform/win32/cxx_eh.cpp` |
+| Fixes and additions to the Windows layer and the runtime that the port needs (module hooks, drive-relative paths, a compact heap, x86's order of memory accesses on arm64) | `platform/win32/`, `platform/include/scimitar/guest_heap.h`, `runtime/` |
+
+The tree also holds a few additions for *Assassin's Creed Brotherhood* on iPhone (`games/acb/saves.cpp`,
+`games/common/haptics_ios.mm`, `games/common/visible_saves.h` and small changes beside them). They are part of
+the tree this port was written on and are published, in a later state, in
+[aadesousa/scimitar-recomp](https://github.com/aadesousa/scimitar-recomp). This repository has no build
+workflow.
+
+## Licence and credits
+
+GNU General Public License, version 2 or later ([LICENSE](LICENSE)), as upstream. The game is not covered: it
+remains its owners', and you need your own copy. Every part and its source is listed in
+[PROVENANCE.md](PROVENANCE.md).
+
+- [scimitar-recomp](https://github.com/T01iK/scimitar-recomp) by Anatoliy Shulika: the recompiler, the runtime
+  and the Windows layer this port stands on.
+- [minimp3](https://github.com/lieff/minimp3) by lieff (CC0): decodes the game's MP3 music and film sound.
+
+---
+
+*The upstream project's README follows, unchanged.*
+
 # scimitar-recomp
 
 Static recompilation of Ubisoft's 32-bit Intel games on the Scimitar (Anvil) engine

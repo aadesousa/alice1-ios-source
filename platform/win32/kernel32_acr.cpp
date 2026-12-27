@@ -15,6 +15,12 @@
 #include "scimitar/guest_heap.h"
 #include "win32.h"
 
+#ifndef __APPLE__
+#define st_birthtimespec st_ctim
+#define st_atimespec st_atim
+#define st_mtimespec st_mtim
+#endif
+
 namespace scimitar::imports {
 // The ANSI shims (kernel32*.cpp).
 #define ANSI(fn) void imp_kernel32_##fn(Context& c);

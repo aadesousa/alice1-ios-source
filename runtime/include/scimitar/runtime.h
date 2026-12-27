@@ -51,6 +51,16 @@ uint32_t call_guest(Context& c, uint32_t fn, std::initializer_list<uint32_t> arg
 // A virtual call: `object`'s vtable slot `slot`, with `object` as the first argument.
 uint32_t call_virtual(Context& c, uint32_t object, int slot, std::initializer_list<uint32_t> args);
 
+// MSVC C++ exceptions in translated code. A throw (the platform's RaiseException) finds the catch from the game's
+// own tables, runs the destructors and the catch block, and then throws GuestCatch on the host: it carries the
+// frame that caught (its exception registration on the guest stack) and where that function goes on. Functions
+// with try blocks are generated as `eh_frame(c, body)`, which takes the GuestCatch meant for its frame and runs
+// the function's remainder from that address (itself a translated function).
+struct GuestCatch {
+    uint32_t registration, resume;
+};
+void eh_frame(Context& c, GuestFn body);
+
 // Native functions the game can call through pointers (vtables, callbacks).
 // Each gets a guest address in [kHostFnBase, kHostFnBase + kHostFnSpan) and is
 // registered like a translated function; it must follow the shim convention

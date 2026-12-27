@@ -150,6 +150,28 @@ uint32_t call_virtual(Context& c, uint32_t object, int slot, std::initializer_li
     return call_with(c, fn, all.data(), all.size());
 }
 
+void eh_frame(Context& c, GuestFn body) {
+    // The function's registration lies in its own frame, below the return address it was entered with; a
+    // registration at or above that belongs to a caller further out.
+    const uint32_t entry_esp = c.esp;
+    uint32_t resume = 0;
+    for (;;) {
+        try {
+            if (!resume) {
+                body(c);
+            } else {
+                const FuncEntry* f = find_function(resume);
+                if (!f) fatal("a catch resumes at %08x, which is not a translated function", resume);
+                f->fn(c);
+            }
+            return;
+        } catch (const GuestCatch& g) {
+            if (g.registration >= entry_esp) throw;
+            resume = g.resume;
+        }
+    }
+}
+
 void call_indirect(Context& c, uint32_t target) {
     const FuncEntry* f = find_function(target);
     if (!f) fatal("indirect call to %08x: not a recompiled function", target);
@@ -191,6 +213,19 @@ void cpuid(Context& c) {
         c.ecx = 0x00000001;  // SSE3
         c.edx = 0x0789fbff;  // FPU..CMOV, MMX, FXSR, SSE, SSE2, TSC, CX8
         return;
+    // The extended leaves: the highest one, and the CPU's name in three parts. Hotline Miami 2 asks for every leaf
+    // from 0x80000000 up to the highest, so an answer of 0 there made it count through two thousand million of them.
+    case 0x80000000:
+        c.eax = 0x80000004;
+        c.ebx = c.ecx = c.edx = 0;
+        return;
+    case 0x80000002: case 0x80000003: case 0x80000004: {
+        const char name[48] = "Intel(R) Core(TM)2 Duo CPU";
+        const char* part = name + 16 * (c.eax - 0x80000002);
+        std::memcpy(&c.eax, part, 4), std::memcpy(&c.ebx, part + 4, 4);
+        std::memcpy(&c.ecx, part + 8, 4), std::memcpy(&c.edx, part + 12, 4);
+        return;
+    }
     default:
         c.eax = c.ebx = c.ecx = c.edx = 0;
         return;
